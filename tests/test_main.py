@@ -1,14 +1,13 @@
-import pytest
-
-from src.market_research.main import build_welcome_message
+from src.market_research.main import main
 
 
-def test_welcome_message() -> None:
-    result = build_welcome_message("Research Agent")
+def test_main_output(capsys) -> None:
+    main()
 
-    assert result == "Research Agent is ready."
+    captured = capsys.readouterr()
 
-
-def test_empty_app_name() -> None:
-    with pytest.raises(ValueError):
-        build_welcome_message("   ")
+    assert "MARKET RESEARCH ANALYSIS" in captured.out
+    assert "Customer Service AI" in captured.out
+    assert "Competitors found: 3" in captured.out
+    assert "Maple Support AI" in captured.out
+    assert "knowledge search" in captured.out
