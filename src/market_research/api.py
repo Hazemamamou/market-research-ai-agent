@@ -4,10 +4,15 @@ from time import perf_counter
 from typing import Annotated
 from uuid import uuid4
 
+import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
 from openai import AsyncOpenAI
 
 from market_research.analysis import compare_competitors
+from market_research.evidence_models import (
+    EvidenceRequest,
+    EvidenceResponse,
+)
 from market_research.models import (
     ComparisonResult,
     Competitor,
@@ -21,7 +26,16 @@ from market_research.planner import (
     PlannerUnavailableError,
     ResearchPlanner,
 )
+from market_research.research_service import ResearchService
 from market_research.sample_data import load_sample_competitors
+from market_research.search_provider import (
+    SearchInvalidResponseError,
+    SearchProvider,
+    SearchRateLimitError,
+    SearchTimeoutError,
+    SearchUnavailableError,
+    TavilySearchProvider,
+)
 
 # 1. CREATE FASTAPI APP
 app = FastAPI(
@@ -166,4 +180,57 @@ async def plan_research(
         raise HTTPException(
             status_code=502,
             detail="LLM returned an unusable research plan",
+        ) from exc
+
+
+async def get_search_provider() -> AsyncIterator[SearchProvider]:
+    key = os.getenv("TAVILY_API_KEY")
+
+    if not key:
+        raise HTTPException(
+            status_code=503,
+            detail="Search is not configured",
+        )
+
+    async with httpx.AsyncClient(
+        timeout=10.0,
+        follow_redirects=False,
+    ) as client:
+        yield TavilySearchProvider(client, key)
+
+
+@app.post(
+    "/api/v1/research/evidence",
+    response_model=EvidenceResponse,
+)
+async def collect_evidence(
+    request: EvidenceRequest,
+    provider: Annotated[
+        SearchProvider,
+        Depends(get_search_provider),
+    ],
+) -> EvidenceResponse:
+    try:
+        service = ResearchService(provider)
+        return await service.collect(request)
+
+    except SearchTimeoutError as exc:
+        raise HTTPException(
+            status_code=504,
+            detail="Search timed out",
+        ) from exc
+
+    except (
+        SearchRateLimitError,
+        SearchUnavailableError,
+    ) as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Search provider unavailable",
+        ) from exc
+
+    except SearchInvalidResponseError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail="Invalid search provider response",
         ) from exc

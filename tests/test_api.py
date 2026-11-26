@@ -1,6 +1,7 @@
 from fastapi.testclient import TestClient
 
-from src.market_research.api import app, get_competitors
+from src.market_research.api import app, get_competitors, get_search_provider
+from src.market_research.evidence_models import SearchHit
 
 client = TestClient(app)
 
@@ -105,3 +106,63 @@ def test_dependency_override():
 
     finally:
         app.dependency_overrides.clear()
+
+
+class FakeEvidenceProvider:
+    async def search(self, query, max_results):
+        return [
+            SearchHit(
+                title="Demo",
+                url="https://example.org/research",
+                snippet="Example market research",
+            )
+        ]
+
+
+def test_evidence_endpoint():
+    app.dependency_overrides[get_search_provider] = lambda: FakeEvidenceProvider()
+
+    try:
+        response = client.post(
+            "/api/v1/research/evidence",
+            json={
+                "industry": "Customer Service AI",
+                "region": "Canada",
+                "objective": "Compare customer service companies",
+                "max_sources": 5,
+            },
+        )
+
+        assert response.status_code == 200
+
+        data = response.json()
+
+        assert data["sources"][0]["source_id"] == "S1"
+        assert data["sources"][0]["evidence_type"] == ("search_snippet")
+    finally:
+        app.dependency_overrides.pop(
+            get_search_provider,
+            None,
+        )
+
+
+def test_invalid_evidence_request():
+    app.dependency_overrides[get_search_provider] = lambda: FakeEvidenceProvider()
+
+    try:
+        response = client.post(
+            "/api/v1/research/evidence",
+            json={
+                "industry": "AI",
+                "region": "Canada",
+                "objective": "Short",
+            },
+        )
+
+        assert response.status_code == 422
+
+    finally:
+        app.dependency_overrides.pop(
+            get_search_provider,
+            None,
+        )
