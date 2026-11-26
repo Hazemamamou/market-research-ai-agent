@@ -1,14 +1,25 @@
+import os
+from collections.abc import AsyncIterator
 from time import perf_counter
 from typing import Annotated
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Request
+from openai import AsyncOpenAI
 
 from market_research.analysis import compare_competitors
 from market_research.models import (
     ComparisonResult,
     Competitor,
+    ResearchPlan,
     ResearchRequest,
+)
+from market_research.planner import (
+    AzureResearchPlanner,
+    PlannerInvalidOutputError,
+    PlannerTimeoutError,
+    PlannerUnavailableError,
+    ResearchPlanner,
 )
 from market_research.sample_data import load_sample_competitors
 
@@ -99,3 +110,60 @@ def compare_research(
         request,
         competitors,
     )
+
+
+async def get_planner() -> AsyncIterator[ResearchPlanner]:
+    endpoint = os.getenv("AZURE_OPENAI_ENDPOINT")
+    api_key = os.getenv("AZURE_OPENAI_API_KEY")
+    deployment = os.getenv("AZURE_OPENAI_DEPLOYMENT")
+
+    if not endpoint or not api_key or not deployment:
+        raise HTTPException(
+            status_code=503,
+            detail="Research planner is not configured",
+        )
+
+    if not endpoint.startswith("https://"):
+        raise HTTPException(
+            status_code=503,
+            detail="Invalid Azure OpenAI endpoint",
+        )
+
+    # Create and clean up the client safely.
+    async with AsyncOpenAI(
+        base_url=f"{endpoint.rstrip('/')}/openai/v1/",
+        api_key=api_key,
+        timeout=10.0,
+        max_retries=1,
+    ) as client:
+        yield AzureResearchPlanner(client, deployment)
+
+
+@app.post(
+    "/api/v1/research/plan",
+    response_model=ResearchPlan,
+)
+async def plan_research(
+    request: ResearchRequest,
+    planner: Annotated[ResearchPlanner, Depends(get_planner)],
+) -> ResearchPlan:
+    try:
+        return await planner.create_plan(request)
+
+    except PlannerTimeoutError as exc:
+        raise HTTPException(
+            status_code=504,
+            detail="Research planning timed out",
+        ) from exc
+
+    except PlannerUnavailableError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="LLM provider unavailable",
+        ) from exc
+
+    except PlannerInvalidOutputError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail="LLM returned an unusable research plan",
+        ) from exc
