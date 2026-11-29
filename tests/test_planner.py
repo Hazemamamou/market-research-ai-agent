@@ -4,8 +4,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from market_research.models import ResearchPlan, ResearchRequest
-from market_research.planner import (
+from src.market_research.models import ResearchPlan, ResearchRequest
+from src.market_research.planner import (
     AzureResearchPlanner,
     PlannerInvalidOutputError,
     validate_plan,

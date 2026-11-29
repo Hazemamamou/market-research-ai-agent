@@ -1,7 +1,13 @@
 from fastapi.testclient import TestClient
 
-from src.market_research.api import app, get_competitors, get_search_provider
+from src.market_research.api import (
+    app,
+    get_competitors,
+    get_planner,
+    get_search_provider,
+)
 from src.market_research.evidence_models import SearchHit
+from src.market_research.models import ResearchPlan
 
 client = TestClient(app)
 
@@ -166,3 +172,57 @@ def test_invalid_evidence_request():
             get_search_provider,
             None,
         )
+
+
+class WorkflowTestPlanner:
+    async def create_plan(self, request):
+        return ResearchPlan(
+            research_questions=[
+                "Who competes in this market?",
+                "What products are offered?",
+                "What market trends exist?",
+            ],
+            source_types=["Official websites"],
+            analysis_steps=["Review collected sources"],
+            limitations=["Incomplete public information"],
+        )
+
+
+class WorkflowTestSearch:
+    async def search(self, query, max_results):
+        return [
+            SearchHit(
+                title="Test Source",
+                url="https://example.org/source",
+                snippet="Example source summary",
+            )
+        ]
+
+
+def test_run_research_endpoint():
+    app.dependency_overrides[get_planner] = lambda: WorkflowTestPlanner()
+    app.dependency_overrides[get_search_provider] = lambda: WorkflowTestSearch()
+
+    try:
+        response = client.post(
+            "/api/v1/research/run",
+            json={
+                "industry": "Customer Service AI",
+                "region": "Canada",
+                "objective": "Compare customer service providers",
+                "max_competitors": 5,
+                "max_sources": 5,
+            },
+        )
+
+        assert response.status_code == 200
+
+        data = response.json()
+
+        assert data["status"] == "evidence_collected"
+        assert data["analysis"]["source_count"] == 1
+        assert data["evidence"]["sources"][0]["source_id"] == "S1"
+
+    finally:
+        app.dependency_overrides.pop(get_planner, None)
+        app.dependency_overrides.pop(get_search_provider, None)

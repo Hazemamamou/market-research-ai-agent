@@ -19,6 +19,11 @@ from market_research.models import (
     ResearchPlan,
     ResearchRequest,
 )
+from market_research.orchestration import (
+    WorkflowRequest,
+    WorkflowResponse,
+    build_research_graph,
+)
 from market_research.planner import (
     AzureResearchPlanner,
     PlannerInvalidOutputError,
@@ -41,6 +46,7 @@ from market_research.search_provider import (
 app = FastAPI(
     title="Market Research AI Agent",
     version="0.3.0",
+    description="AI-powered market research backend",
 )
 
 
@@ -234,3 +240,68 @@ async def collect_evidence(
             status_code=502,
             detail="Invalid search provider response",
         ) from exc
+
+
+@app.post(
+    "/api/v1/research/run",
+    response_model=WorkflowResponse,
+)
+async def run_research_workflow(
+    request: WorkflowRequest,
+    planner: Annotated[
+        ResearchPlanner,
+        Depends(get_planner),
+    ],
+    provider: Annotated[
+        SearchProvider,
+        Depends(get_search_provider),
+    ],
+) -> WorkflowResponse:
+    graph = build_research_graph(
+        planner=planner,
+        search_provider=provider,
+    )
+
+    try:
+        result = await graph.ainvoke({"request": request})
+
+    except PlannerTimeoutError as exc:
+        raise HTTPException(
+            status_code=504,
+            detail="Research planning timed out",
+        ) from exc
+
+    except SearchTimeoutError as exc:
+        raise HTTPException(
+            status_code=504,
+            detail="Evidence collection timed out",
+        ) from exc
+
+    except (
+        PlannerUnavailableError,
+        SearchUnavailableError,
+        SearchRateLimitError,
+    ) as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Research provider unavailable",
+        ) from exc
+
+    except (
+        PlannerInvalidOutputError,
+        SearchInvalidResponseError,
+    ) as exc:
+        raise HTTPException(
+            status_code=502,
+            detail="Research provider returned invalid output",
+        ) from exc
+
+    evidence = result["evidence"]
+
+    return WorkflowResponse(
+        status=("evidence_collected" if evidence.sources else "no_evidence"),
+        research_plan=ResearchPlan.model_validate(result["plan"].model_dump()),
+        evidence=evidence,
+        analysis=result.get("analysis"),
+        report_markdown=result["report_markdown"],
+    )
