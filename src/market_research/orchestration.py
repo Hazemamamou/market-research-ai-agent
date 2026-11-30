@@ -3,6 +3,7 @@ from typing import Literal, TypedDict
 from urllib.parse import urlsplit
 
 from langgraph.graph import END, START, StateGraph
+from langgraph.types import RetryPolicy
 from pydantic import BaseModel, Field
 
 from market_research.evidence_models import (
@@ -11,8 +12,17 @@ from market_research.evidence_models import (
 )
 from market_research.models import ResearchPlan, ResearchRequest
 from market_research.planner import ResearchPlanner, validate_plan
+from market_research.rag import (
+    EvidenceVectorStore,
+    RetrievedChunk,
+)
 from market_research.research_service import ResearchService
-from market_research.search_provider import SearchProvider
+from market_research.search_provider import (
+    SearchProvider,
+    SearchRateLimitError,
+    SearchTimeoutError,
+    SearchUnavailableError,
+)
 
 
 class WorkflowRequest(ResearchRequest):
@@ -37,6 +47,8 @@ class WorkflowResponse(BaseModel):
     status: Literal["evidence_collected", "no_evidence"]
     research_plan: ResearchPlan
     evidence: EvidenceResponse
+    indexed_chunks: int = 0
+    retrieved_chunks: list[RetrievedChunk] = Field(default_factory=list)
     analysis: ResearchAnalysis | None = None
     report_markdown: str
 
@@ -45,6 +57,8 @@ class ResearchState(TypedDict, total=False):
     request: WorkflowRequest
     plan: ResearchPlan
     evidence: EvidenceResponse
+    indexed_chunks: int
+    retrieved_chunks: list[RetrievedChunk]
     analysis: ResearchAnalysis
     report_markdown: str
 
@@ -62,6 +76,7 @@ def escape_markdown(value: str) -> str:
 def build_research_graph(
     planner: ResearchPlanner,
     search_provider: SearchProvider,
+    vector_store: EvidenceVectorStore | None = None,
 ):
     async def planning_node(state: ResearchState) -> dict:
         plan = await planner.create_plan(state["request"])
@@ -82,6 +97,30 @@ def build_research_graph(
         service = ResearchService(search_provider)
         evidence = await service.collect(evidence_request)
         return {"evidence": evidence}
+
+    async def index_evidence_node(state: ResearchState) -> dict:
+        if vector_store is None:
+            return {"indexed_chunks": 0}
+
+        count = await vector_store.index(state["evidence"].sources)
+
+        return {"indexed_chunks": count}
+
+    async def retrieve_context_node(state: ResearchState) -> dict:
+        if vector_store is None:
+            return {"retrieved_chunks": []}
+
+        chunks = await vector_store.search(
+            state["plan"].research_questions[0],
+            limit=5,
+        )
+
+        # Restrict context to URLs found in this execution.
+        current_urls = {str(source.url) for source in state["evidence"].sources}
+
+        return {
+            "retrieved_chunks": [chunk for chunk in chunks if chunk.url in current_urls]
+        }
 
     def analysis_node(state: ResearchState) -> dict:
         sources = state["evidence"].sources
@@ -167,6 +206,23 @@ def build_research_graph(
             "are generated at this stage."
         )
 
+        retrieved = state.get("retrieved_chunks", [])
+
+        lines.extend(
+            [
+                "",
+                "## Semantically retrieved evidence",
+            ]
+        )
+
+        if not retrieved:
+            lines.append("No matching indexed passages were retrieved.")
+
+        for chunk in retrieved:
+            lines.append(
+                f"- [{chunk.source_id}]({chunk.url}) "
+                f"{escape_markdown(chunk.text[:250])}"
+            )
         return {"report_markdown": "\n".join(lines)}
         # Choose the next step based on available evidence.
 
@@ -182,24 +238,38 @@ def build_research_graph(
     workflow = StateGraph(ResearchState)
 
     workflow.add_node("plan", planning_node)
-    workflow.add_node("research", research_node)
+    workflow.add_node(
+        "research",
+        research_node,
+        retry_policy=RetryPolicy(
+            max_attempts=2,
+            retry_on=(
+                SearchRateLimitError,
+                SearchTimeoutError,
+                SearchUnavailableError,
+            ),
+        ),
+    )
+    workflow.add_node("index_evidence", index_evidence_node)
+    workflow.add_node("retrieve_context", retrieve_context_node)
     workflow.add_node("analyze", analysis_node)
     workflow.add_node("report", report_node)
 
     # Fixed transitions.
     workflow.add_edge(START, "plan")
     workflow.add_edge("plan", "research")
+    workflow.add_edge("research", "index_evidence")
+    workflow.add_edge("index_evidence", "retrieve_context")
 
     # Conditional transition.
     workflow.add_conditional_edges(
-        "research",
+        "retrieve_context",
         route_after_research,
         {
             "analyze": "analyze",
             "report": "report",
         },
     )
-
     workflow.add_edge("analyze", "report")
     workflow.add_edge("report", END)
 

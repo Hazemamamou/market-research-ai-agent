@@ -7,6 +7,7 @@ from uuid import uuid4
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
 from openai import AsyncOpenAI
+from pydantic import BaseModel, Field
 
 from market_research.analysis import compare_competitors
 from market_research.evidence_models import (
@@ -31,6 +32,8 @@ from market_research.planner import (
     PlannerUnavailableError,
     ResearchPlanner,
 )
+from market_research.rag import EvidenceVectorStore, RetrievedChunk
+from market_research.rag_dependencies import get_vector_store
 from market_research.research_service import ResearchService
 from market_research.sample_data import load_sample_competitors
 from market_research.search_provider import (
@@ -256,10 +259,15 @@ async def run_research_workflow(
         SearchProvider,
         Depends(get_search_provider),
     ],
+    store: Annotated[
+        EvidenceVectorStore,
+        Depends(get_vector_store),
+    ],
 ) -> WorkflowResponse:
     graph = build_research_graph(
         planner=planner,
         search_provider=provider,
+        vector_store=store,
     )
 
     try:
@@ -302,6 +310,36 @@ async def run_research_workflow(
         status=("evidence_collected" if evidence.sources else "no_evidence"),
         research_plan=ResearchPlan.model_validate(result["plan"].model_dump()),
         evidence=evidence,
+        indexed_chunks=result.get("indexed_chunks", 0),
+        retrieved_chunks=result.get("retrieved_chunks", []),
         analysis=result.get("analysis"),
         report_markdown=result["report_markdown"],
     )
+
+
+class SemanticSearchRequest(BaseModel):
+    query: str = Field(min_length=3, max_length=500)
+    limit: int = Field(default=5, ge=1, le=10)
+
+
+@app.post(
+    "/api/v1/research/search",
+    response_model=list[RetrievedChunk],
+)
+async def search_research_knowledge(
+    request: SemanticSearchRequest,
+    store: Annotated[
+        EvidenceVectorStore,
+        Depends(get_vector_store),
+    ],
+):
+    try:
+        return await store.search(
+            request.query,
+            limit=request.limit,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=str(exc),
+        ) from exc
