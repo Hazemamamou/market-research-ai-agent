@@ -1,0 +1,18 @@
+
+[
+  {
+    "id": "R01",
+    "question": "What customer support automation features exist?",
+    "relevant_chunk_ids": ["doc_a_0", "doc_b_1"]
+  },
+  {
+    "id": "R02",
+    "question": "Which pricing models are discussed?",
+    "relevant_chunk_ids": ["doc_c_0"]
+  },
+  {
+    "id": "R03",
+    "question": "What are the market adoption challenges?",
+    "relevant_chunk_ids": ["doc_d_0", "doc_d_1"]
+  }
+]

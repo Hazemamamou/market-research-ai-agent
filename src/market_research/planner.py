@@ -1,6 +1,7 @@
 import asyncio
 from typing import Protocol
 
+from langfuse import get_client
 from openai import (
     APIConnectionError,
     APIStatusError,
@@ -93,20 +94,37 @@ class AzureResearchPlanner:
         try:
             # Overall deadline, including SDK retry time.
             async with asyncio.timeout(25):
-                completion = await self.client.chat.completions.parse(
+                with get_client().start_as_current_observation(
+                    name="azure-research-planning",
+                    as_type="generation",
                     model=self.deployment,
-                    messages=[
-                        {
-                            "role": "system",
-                            "content": SYSTEM_PROMPT,
-                        },
-                        {
-                            "role": "user",
-                            "content": user_prompt,
-                        },
-                    ],
-                    response_format=ResearchPlan,
-                )
+                ) as generation:
+                    completion = await self.client.chat.completions.parse(
+                        model=self.deployment,
+                        messages=[
+                            {
+                                "role": "system",
+                                "content": SYSTEM_PROMPT,
+                            },
+                            {
+                                "role": "user",
+                                "content": user_prompt,
+                            },
+                        ],
+                        response_format=ResearchPlan,
+                    )
+
+                    # Token counts only; prompts and outputs are not captured.
+                    usage = getattr(completion, "usage", None)
+
+                    if usage is not None:
+                        generation.update(
+                            usage_details={
+                                "input": usage.prompt_tokens,
+                                "output": usage.completion_tokens,
+                                "total": usage.total_tokens,
+                            }
+                        )
 
         except (TimeoutError, APITimeoutError) as exc:
             raise PlannerTimeoutError("LLM planning timed out") from exc

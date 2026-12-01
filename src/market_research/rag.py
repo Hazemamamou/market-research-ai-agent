@@ -78,6 +78,24 @@ def chunk_text(
     return chunks
 
 
+JOB_ID_FIELD = "research_job_id"
+
+
+def job_filter(research_job_id: str) -> models.Filter:
+    """Server-side Qdrant filter restricting results to one research job."""
+    if not research_job_id.strip():
+        raise ValueError("research_job_id is required")
+
+    return models.Filter(
+        must=[
+            models.FieldCondition(
+                key=JOB_ID_FIELD,
+                match=models.MatchValue(value=research_job_id),
+            )
+        ]
+    )
+
+
 class EvidenceVectorStore:
     def __init__(
         self,
@@ -103,10 +121,21 @@ class EvidenceVectorStore:
                 ),
             )
 
+            await self.qdrant.create_payload_index(
+                collection_name=self.collection,
+                field_name=JOB_ID_FIELD,
+                field_schema=models.PayloadSchemaType.KEYWORD,
+            )
+
     async def index(
         self,
         sources: list[EvidenceSource],
+        *,
+        research_job_id: str,
     ) -> int:
+        if not research_job_id.strip():
+            raise ValueError("research_job_id is required")
+
         documents = []
 
         for source in sources:
@@ -134,7 +163,9 @@ class EvidenceVectorStore:
             point_id = str(
                 uuid5(
                     NAMESPACE_URL,
-                    f"{source.url}:{index}:{text}",
+                    # Job ID keeps identical chunks from different
+                    # jobs from overwriting each other's payload.
+                    f"{research_job_id}:{source.url}:{index}:{text}",
                 )
             )
 
@@ -143,6 +174,7 @@ class EvidenceVectorStore:
                     id=point_id,
                     vector=vector,
                     payload={
+                        JOB_ID_FIELD: research_job_id,
                         "source_id": source.source_id,
                         "title": source.title,
                         "url": str(source.url),
@@ -166,7 +198,11 @@ class EvidenceVectorStore:
         self,
         query: str,
         limit: int = 5,
+        *,
+        research_job_id: str,
     ) -> list[RetrievedChunk]:
+        query_filter = job_filter(research_job_id)
+
         if not query.strip():
             raise ValueError("Search query cannot be empty")
 
@@ -188,6 +224,7 @@ class EvidenceVectorStore:
         result = await self.qdrant.query_points(
             collection_name=self.collection,
             query=vectors[0],
+            query_filter=query_filter,
             limit=limit,
             with_payload=True,
         )

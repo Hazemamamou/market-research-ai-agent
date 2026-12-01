@@ -1,0 +1,26 @@
+[
+  {
+    "id": "F01",
+    "claim": "Acme Support offers automated ticket routing.",
+    "evidence": "Acme Support features: live chat, automated ticket routing, and reporting dashboards.",
+    "label": "supported"
+  },
+  {
+    "id": "F02",
+    "claim": "Acme Support holds 35% of the Canadian market.",
+    "evidence": "Acme Support offers a chatbot for small businesses.",
+    "label": "unsupported"
+  },
+  {
+    "id": "F03",
+    "claim": "Acme Support offers phone support.",
+    "evidence": "Acme Support does not offer phone support; it is chat and email only.",
+    "label": "contradicted"
+  },
+  {
+    "id": "F04",
+    "claim": "Acme Support pricing increased in 2025.",
+    "evidence": "",
+    "label": "not_assessable"
+  }
+]

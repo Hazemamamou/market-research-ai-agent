@@ -2,6 +2,7 @@ import re
 from typing import Literal, TypedDict
 from urllib.parse import urlsplit
 
+from langfuse import observe
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import RetryPolicy
 from pydantic import BaseModel, Field
@@ -45,6 +46,7 @@ class WorkflowResponse(BaseModel):
     """Public output returned by the workflow API."""
 
     status: Literal["evidence_collected", "no_evidence"]
+    research_job_id: str
     research_plan: ResearchPlan
     evidence: EvidenceResponse
     indexed_chunks: int = 0
@@ -55,6 +57,8 @@ class WorkflowResponse(BaseModel):
 
 class ResearchState(TypedDict, total=False):
     request: WorkflowRequest
+    # Server-assigned; scopes Qdrant indexing and retrieval to this run.
+    research_job_id: str
     plan: ResearchPlan
     evidence: EvidenceResponse
     indexed_chunks: int
@@ -78,11 +82,21 @@ def build_research_graph(
     search_provider: SearchProvider,
     vector_store: EvidenceVectorStore | None = None,
 ):
+    @observe(
+        name="planning-agent",
+        capture_input=False,
+        capture_output=False,
+    )
     async def planning_node(state: ResearchState) -> dict:
         plan = await planner.create_plan(state["request"])
         validate_plan(plan)
         return {"plan": plan}
 
+    @observe(
+        name="research-agent",
+        capture_input=False,
+        capture_output=False,
+    )
     async def research_node(state: ResearchState) -> dict:
         request = state["request"]
         plan = state["plan"]
@@ -98,14 +112,27 @@ def build_research_graph(
         evidence = await service.collect(evidence_request)
         return {"evidence": evidence}
 
+    @observe(
+        name="index-evidence",
+        capture_input=False,
+        capture_output=False,
+    )
     async def index_evidence_node(state: ResearchState) -> dict:
         if vector_store is None:
             return {"indexed_chunks": 0}
 
-        count = await vector_store.index(state["evidence"].sources)
+        count = await vector_store.index(
+            state["evidence"].sources,
+            research_job_id=state["research_job_id"],
+        )
 
         return {"indexed_chunks": count}
 
+    @observe(
+        name="retrieve-context",
+        capture_input=False,
+        capture_output=False,
+    )
     async def retrieve_context_node(state: ResearchState) -> dict:
         if vector_store is None:
             return {"retrieved_chunks": []}
@@ -113,6 +140,7 @@ def build_research_graph(
         chunks = await vector_store.search(
             state["plan"].research_questions[0],
             limit=5,
+            research_job_id=state["research_job_id"],
         )
 
         # Restrict context to URLs found in this execution.
@@ -122,6 +150,11 @@ def build_research_graph(
             "retrieved_chunks": [chunk for chunk in chunks if chunk.url in current_urls]
         }
 
+    @observe(
+        name="analysis-agent",
+        capture_input=False,
+        capture_output=False,
+    )
     def analysis_node(state: ResearchState) -> dict:
         sources = state["evidence"].sources
 
@@ -141,6 +174,11 @@ def build_research_graph(
 
         return {"analysis": analysis}
 
+    @observe(
+        name="report-agent",
+        capture_input=False,
+        capture_output=False,
+    )
     def report_node(state: ResearchState) -> dict:
         request = state["request"]
         plan = state["plan"]

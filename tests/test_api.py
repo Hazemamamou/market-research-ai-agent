@@ -5,6 +5,7 @@ from src.market_research.api import (
     get_competitors,
     get_planner,
     get_search_provider,
+    get_vector_store,
 )
 from src.market_research.evidence_models import SearchHit
 from src.market_research.models import ResearchPlan
@@ -199,9 +200,24 @@ class WorkflowTestSearch:
         ]
 
 
+class WorkflowTestVectorStore:
+    def __init__(self):
+        self.job_ids = []
+
+    async def index(self, sources, *, research_job_id):
+        self.job_ids.append(research_job_id)
+        return len(sources)
+
+    async def search(self, query, limit=5, *, research_job_id):
+        self.job_ids.append(research_job_id)
+        return []
+
+
 def test_run_research_endpoint():
+    store = WorkflowTestVectorStore()
     app.dependency_overrides[get_planner] = lambda: WorkflowTestPlanner()
     app.dependency_overrides[get_search_provider] = lambda: WorkflowTestSearch()
+    app.dependency_overrides[get_vector_store] = lambda: store
 
     try:
         response = client.post(
@@ -223,6 +239,11 @@ def test_run_research_endpoint():
         assert data["analysis"]["source_count"] == 1
         assert data["evidence"]["sources"][0]["source_id"] == "S1"
 
+        # One server-assigned job ID scopes both indexing and retrieval.
+        assert data["research_job_id"]
+        assert store.job_ids == [data["research_job_id"]] * 2
+
     finally:
         app.dependency_overrides.pop(get_planner, None)
         app.dependency_overrides.pop(get_search_provider, None)
+        app.dependency_overrides.pop(get_vector_store, None)

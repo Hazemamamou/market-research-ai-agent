@@ -1,11 +1,13 @@
 import os
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from time import perf_counter
 from typing import Annotated
 from uuid import uuid4
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
+from langfuse import get_client
 from openai import AsyncOpenAI
 from pydantic import BaseModel, Field
 
@@ -20,6 +22,7 @@ from market_research.models import (
     ResearchPlan,
     ResearchRequest,
 )
+from market_research.observability import measure_async, traced_research_run
 from market_research.orchestration import (
     WorkflowRequest,
     WorkflowResponse,
@@ -45,8 +48,17 @@ from market_research.search_provider import (
     TavilySearchProvider,
 )
 
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    yield
+    # Export queued telemetry once at shutdown, not on every request.
+    get_client().flush()
+
+
 # 1. CREATE FASTAPI APP
 app = FastAPI(
+    lifespan=lifespan,
     title="Market Research AI Agent",
     version="0.3.0",
     description="AI-powered market research backend",
@@ -270,8 +282,18 @@ async def run_research_workflow(
         vector_store=store,
     )
 
+    # Server-assigned, never taken from the client: scopes Qdrant
+    # indexing and retrieval to this run only.
+    research_job_id = str(uuid4())
+
     try:
-        result = await graph.ainvoke({"request": request})
+        result = await measure_async(
+            "research_workflow",
+            traced_research_run,
+            graph,
+            request,
+            research_job_id,
+        )
 
     except PlannerTimeoutError as exc:
         raise HTTPException(
@@ -308,6 +330,7 @@ async def run_research_workflow(
 
     return WorkflowResponse(
         status=("evidence_collected" if evidence.sources else "no_evidence"),
+        research_job_id=research_job_id,
         research_plan=ResearchPlan.model_validate(result["plan"].model_dump()),
         evidence=evidence,
         indexed_chunks=result.get("indexed_chunks", 0),

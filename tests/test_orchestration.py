@@ -90,3 +90,25 @@ def test_no_evidence_skips_analysis():
     assert "analysis" not in result
 
     assert "No usable sources" in (result["report_markdown"])
+
+
+class RecordingVectorStore:
+    def __init__(self):
+        self.calls = []
+
+    async def index(self, sources, *, research_job_id):
+        self.calls.append(("index", research_job_id))
+        return len(sources)
+
+    async def search(self, query, limit=5, *, research_job_id):
+        self.calls.append(("search", research_job_id))
+        return []
+
+
+def test_vector_store_calls_are_job_scoped():
+    store = RecordingVectorStore()
+    graph = build_research_graph(FakePlanner(), FakeSearchProvider(), store)
+
+    asyncio.run(graph.ainvoke({"request": make_request(), "research_job_id": "job-42"}))
+
+    assert store.calls == [("index", "job-42"), ("search", "job-42")]
