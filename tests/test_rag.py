@@ -7,6 +7,7 @@ import pytest
 from market_research.evidence_models import EvidenceSource
 from market_research.rag import (
     EvidenceVectorStore,
+    RagConfigurationError,
     chunk_text,
 )
 
@@ -48,6 +49,15 @@ class FakeQdrant:
 
     async def collection_exists(self, name):
         return True
+
+    async def get_collection(self, name):
+        return SimpleNamespace(
+            config=SimpleNamespace(
+                params=SimpleNamespace(
+                    vectors=SimpleNamespace(size=3),
+                )
+            )
+        )
 
     async def upsert(self, collection_name, points, wait):
         self.upserted.extend(points)
@@ -133,3 +143,27 @@ def test_index_tags_points_with_job_id():
     ]
     # Same chunk in two jobs must not overwrite one point.
     assert qdrant.upserted[0].id != qdrant.upserted[1].id
+
+
+def test_existing_collection_dimension_must_match():
+    qdrant = FakeQdrant()
+
+    async def mismatched_collection(name):
+        return SimpleNamespace(
+            config=SimpleNamespace(
+                params=SimpleNamespace(
+                    vectors=SimpleNamespace(size=1536),
+                )
+            )
+        )
+
+    qdrant.get_collection = mismatched_collection
+    store = EvidenceVectorStore(
+        qdrant=qdrant,
+        embeddings=FakeEmbeddings(),
+        collection="test",
+        vector_size=3072,
+    )
+
+    with pytest.raises(RagConfigurationError, match="vector size"):
+        asyncio.run(store.ensure_collection())

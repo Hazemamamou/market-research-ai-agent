@@ -1,0 +1,16 @@
+.venv/
+.env
+.env.*
+.git/
+.github/
+.idea/
+.vscode/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.local-data/
+tests/
+frontend/
+*.pyc
+compose.yaml
+Dockerfile

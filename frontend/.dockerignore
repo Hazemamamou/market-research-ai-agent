@@ -1,0 +1,12 @@
+node_modules/
+.next/
+.env
+.env.*
+.git/
+.gitignore
+AGENTS.md
+e2e/
+coverage/
+playwright-report/
+test-results/
+playwright.config.ts

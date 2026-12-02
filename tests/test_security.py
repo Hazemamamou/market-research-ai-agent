@@ -77,6 +77,15 @@ class FilteringQdrant:
     async def collection_exists(self, name):
         return True
 
+    async def get_collection(self, name):
+        return SimpleNamespace(
+            config=SimpleNamespace(
+                params=SimpleNamespace(
+                    vectors=SimpleNamespace(size=3),
+                )
+            )
+        )
+
     async def upsert(self, collection_name, points, wait):
         for point in points:
             self.points[point.id] = point

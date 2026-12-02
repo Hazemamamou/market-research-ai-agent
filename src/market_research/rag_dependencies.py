@@ -7,13 +7,20 @@ from qdrant_client import AsyncQdrantClient
 from market_research.rag import (
     AzureEmbeddingProvider,
     EvidenceVectorStore,
+    RagConfigurationError,
 )
 
 
 async def get_vector_store() -> AsyncIterator[EvidenceVectorStore]:
-    endpoint = os.environ["AZURE_OPENAI_ENDPOINT"]
-    api_key = os.environ["AZURE_OPENAI_API_KEY"]
-    deployment = os.environ["AZURE_OPENAI_EMBEDDING_DEPLOYMENT"]
+    endpoint = os.getenv("AZURE_OPENAI_ENDPOINT", "").strip()
+    api_key = os.getenv("AZURE_OPENAI_API_KEY", "").strip()
+    deployment = os.getenv("AZURE_OPENAI_EMBEDDING_DEPLOYMENT", "").strip()
+
+    if not endpoint or not api_key or not deployment:
+        raise RagConfigurationError("Azure OpenAI embedding settings are incomplete")
+
+    if not endpoint.startswith("https://"):
+        raise RagConfigurationError("Invalid Azure OpenAI endpoint")
 
     qdrant_url = os.getenv(
         "QDRANT_URL",
@@ -25,7 +32,13 @@ async def get_vector_store() -> AsyncIterator[EvidenceVectorStore]:
         "market_research_evidence_v1",
     )
 
-    vector_size = int(os.getenv("EMBEDDING_DIMENSIONS", "1536"))
+    try:
+        vector_size = int(os.getenv("EMBEDDING_DIMENSIONS", "1536"))
+    except ValueError as exc:
+        raise RagConfigurationError("EMBEDDING_DIMENSIONS must be an integer") from exc
+
+    if vector_size <= 0:
+        raise RagConfigurationError("EMBEDDING_DIMENSIONS must be positive")
 
     async with AsyncOpenAI(
         base_url=f"{endpoint.rstrip('/')}/openai/v1/",

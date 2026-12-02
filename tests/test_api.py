@@ -1,5 +1,6 @@
 from fastapi.testclient import TestClient
 
+from market_research.rag import RagConfigurationError
 from src.market_research.api import (
     app,
     get_competitors,
@@ -213,6 +214,11 @@ class WorkflowTestVectorStore:
         return []
 
 
+class MisconfiguredVectorStore(WorkflowTestVectorStore):
+    async def index(self, sources, *, research_job_id):
+        raise RagConfigurationError("deployment not found")
+
+
 def test_run_research_endpoint():
     store = WorkflowTestVectorStore()
     app.dependency_overrides[get_planner] = lambda: WorkflowTestPlanner()
@@ -243,6 +249,32 @@ def test_run_research_endpoint():
         assert data["research_job_id"]
         assert store.job_ids == [data["research_job_id"]] * 2
 
+    finally:
+        app.dependency_overrides.pop(get_planner, None)
+        app.dependency_overrides.pop(get_search_provider, None)
+        app.dependency_overrides.pop(get_vector_store, None)
+
+
+def test_run_research_reports_rag_configuration_error():
+    app.dependency_overrides[get_planner] = lambda: WorkflowTestPlanner()
+    app.dependency_overrides[get_search_provider] = lambda: WorkflowTestSearch()
+    app.dependency_overrides[get_vector_store] = lambda: MisconfiguredVectorStore()
+
+    try:
+        response = client.post(
+            "/api/v1/research/run",
+            json={
+                "industry": "Customer Service AI",
+                "region": "Canada",
+                "objective": "Compare customer service providers",
+                "max_competitors": 5,
+                "max_sources": 5,
+            },
+        )
+
+        assert response.status_code == 503
+        assert response.json()["code"] == "rag_configuration_error"
+        assert "deployment not found" not in response.text
     finally:
         app.dependency_overrides.pop(get_planner, None)
         app.dependency_overrides.pop(get_search_provider, None)

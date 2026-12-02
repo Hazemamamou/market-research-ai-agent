@@ -3,7 +3,13 @@
 from typing import Protocol
 from uuid import NAMESPACE_URL, uuid5
 
-from openai import AsyncOpenAI
+from openai import (
+    APIConnectionError,
+    APIStatusError,
+    APITimeoutError,
+    AsyncOpenAI,
+    RateLimitError,
+)
 from pydantic import BaseModel
 from qdrant_client import AsyncQdrantClient, models
 
@@ -12,6 +18,18 @@ from market_research.evidence_models import EvidenceSource
 
 class EmbeddingProvider(Protocol):
     async def embed(self, texts: list[str]) -> list[list[float]]: ...
+
+
+class RagConfigurationError(Exception):
+    """RAG infrastructure is configured inconsistently."""
+
+
+class EmbeddingTimeoutError(Exception):
+    """The embedding provider did not respond before the deadline."""
+
+
+class EmbeddingUnavailableError(Exception):
+    """The embedding provider could not serve the request."""
 
 
 class AzureEmbeddingProvider:
@@ -27,10 +45,28 @@ class AzureEmbeddingProvider:
         self,
         texts: list[str],
     ) -> list[list[float]]:
-        response = await self.client.embeddings.create(
-            model=self.deployment,
-            input=texts,
-        )
+        try:
+            response = await self.client.embeddings.create(
+                model=self.deployment,
+                input=texts,
+            )
+        except APITimeoutError as exc:
+            raise EmbeddingTimeoutError("Embedding request timed out") from exc
+        except APIStatusError as exc:
+            error_code = getattr(exc, "code", None)
+
+            if exc.status_code == 404 and error_code == "DeploymentNotFound":
+                raise RagConfigurationError(
+                    "Configured Azure OpenAI embedding deployment was not found"
+                ) from exc
+
+            raise EmbeddingUnavailableError(
+                "Azure OpenAI embedding request failed"
+            ) from exc
+        except (APIConnectionError, RateLimitError) as exc:
+            raise EmbeddingUnavailableError(
+                "Azure OpenAI embedding request failed"
+            ) from exc
 
         return [
             item.embedding
@@ -112,7 +148,18 @@ class EvidenceVectorStore:
     async def ensure_collection(self) -> None:
         exists = await self.qdrant.collection_exists(self.collection)
 
-        if not exists:
+        if exists:
+            collection = await self.qdrant.get_collection(self.collection)
+            vectors = collection.config.params.vectors
+
+            if isinstance(vectors, dict) or vectors.size != self.vector_size:
+                actual_size = "named" if isinstance(vectors, dict) else vectors.size
+                raise RagConfigurationError(
+                    "Qdrant collection vector size does not match "
+                    f"EMBEDDING_DIMENSIONS (collection={actual_size}, "
+                    f"configured={self.vector_size})"
+                )
+        else:
             await self.qdrant.create_collection(
                 collection_name=self.collection,
                 vectors_config=models.VectorParams(
@@ -149,6 +196,9 @@ class EvidenceVectorStore:
         if not documents:
             return 0
 
+        # Validate Qdrant before paying for an embedding request.
+        await self.ensure_collection()
+
         vectors = await self.embeddings.embed([text for _, _, text in documents])
 
         if len(vectors) != len(documents):
@@ -183,8 +233,6 @@ class EvidenceVectorStore:
                     },
                 )
             )
-
-        await self.ensure_collection()
 
         await self.qdrant.upsert(
             collection_name=self.collection,

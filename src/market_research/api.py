@@ -7,9 +7,11 @@ from uuid import uuid4
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from langfuse import get_client
 from openai import AsyncOpenAI
 from pydantic import BaseModel, Field
+from qdrant_client.http.exceptions import ApiException as QdrantApiException
 
 from market_research.analysis import compare_competitors
 from market_research.evidence_models import (
@@ -35,7 +37,13 @@ from market_research.planner import (
     PlannerUnavailableError,
     ResearchPlanner,
 )
-from market_research.rag import EvidenceVectorStore, RetrievedChunk
+from market_research.rag import (
+    EmbeddingTimeoutError,
+    EmbeddingUnavailableError,
+    EvidenceVectorStore,
+    RagConfigurationError,
+    RetrievedChunk,
+)
 from market_research.rag_dependencies import get_vector_store
 from market_research.research_service import ResearchService
 from market_research.sample_data import load_sample_competitors
@@ -63,6 +71,77 @@ app = FastAPI(
     version="0.3.0",
     description="AI-powered market research backend",
 )
+
+
+@app.exception_handler(RagConfigurationError)
+async def handle_rag_configuration_error(
+    _: Request,
+    __: RagConfigurationError,
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=503,
+        content={
+            "detail": (
+                "Research indexing is misconfigured. Verify the Azure OpenAI "
+                "embedding deployment and Qdrant collection dimensions."
+            ),
+            "code": "rag_configuration_error",
+        },
+    )
+
+
+@app.exception_handler(EmbeddingTimeoutError)
+async def handle_embedding_timeout(
+    _: Request,
+    __: EmbeddingTimeoutError,
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=504,
+        content={
+            "detail": "Embedding generation timed out. Please try again.",
+            "code": "embedding_timeout",
+        },
+    )
+
+
+@app.exception_handler(EmbeddingUnavailableError)
+async def handle_embedding_unavailable(
+    _: Request,
+    __: EmbeddingUnavailableError,
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=503,
+        content={
+            "detail": "The embedding provider is unavailable. Please try again.",
+            "code": "embedding_unavailable",
+        },
+    )
+
+
+@app.exception_handler(QdrantApiException)
+async def handle_qdrant_unavailable(
+    _: Request,
+    __: QdrantApiException,
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=503,
+        content={
+            "detail": "The research vector store is unavailable. Please try again.",
+            "code": "vector_store_unavailable",
+        },
+    )
+
+
+# ROOT ENDPOINT
+@app.get("/", tags=["System"])
+def root() -> dict[str, str]:
+    return {
+        "name": "Market Research AI Agent",
+        "version": "0.3.0",
+        "status": "running",
+        "documentation": "/docs",
+        "health": "/health",
+    }
 
 
 # 2. DEPENDENCY INJECTION
@@ -343,6 +422,7 @@ async def run_research_workflow(
 class SemanticSearchRequest(BaseModel):
     query: str = Field(min_length=3, max_length=500)
     limit: int = Field(default=5, ge=1, le=10)
+    research_job_id: str = Field(min_length=1, max_length=100)
 
 
 @app.post(
@@ -360,6 +440,7 @@ async def search_research_knowledge(
         return await store.search(
             request.query,
             limit=request.limit,
+            research_job_id=request.research_job_id,
         )
     except ValueError as exc:
         raise HTTPException(
