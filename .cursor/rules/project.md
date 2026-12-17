@@ -1,0 +1,3 @@
+- Run python via .venv\Scripts\python.
+- Never commit .env.
+- Learning mode: explain stage by stage, wait for user confirmation.
