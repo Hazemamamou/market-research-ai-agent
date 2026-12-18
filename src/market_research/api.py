@@ -6,6 +6,7 @@ from typing import Annotated
 from uuid import uuid4
 
 import httpx
+from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from langfuse import get_client
@@ -55,6 +56,9 @@ from market_research.search_provider import (
     SearchUnavailableError,
     TavilySearchProvider,
 )
+
+# Local runs read .env; real environment variables (Docker, CI) take priority.
+load_dotenv(override=False)
 
 
 @asynccontextmanager

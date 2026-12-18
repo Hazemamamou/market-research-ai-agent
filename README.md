@@ -21,3 +21,7 @@ python -m pytest -v
 ## Quality
 python -m ruff check .
 python -m ruff format --check .
+## Run the API
+copy .env.example .env  # then fill in your keys
+.\.venv\Scripts\python -m uvicorn market_research.api:app --reload
+# Docs: http://127.0.0.1:8000/docs (the API loads .env automatically)
